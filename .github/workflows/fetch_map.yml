@@ -1,0 +1,38 @@
+name: Fetch Sumbal map data
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download OSM data
+        run: |
+          mkdir -p map_data
+          LAT=$(jq .center_lat map_config.json)
+          LON=$(jq .center_lon map_config.json)
+          R=$(jq .radius_m map_config.json)
+          cat > q.txt <<EOF
+          [out:json][timeout:90];
+          (
+            way["highway"](around:$R,$LAT,$LON);
+            way["building"](around:$R,$LAT,$LON);
+            way["waterway"](around:$R,$LAT,$LON);
+            way["natural"~"water|wood"](around:$R,$LAT,$LON);
+            way["landuse"](around:$R,$LAT,$LON);
+          );
+          out geom;
+          EOF
+          curl -sS --retry 3 -A "sumbal-br" --data-urlencode "data@q.txt" https://overpass-api.de/api/interpreter -o map_data/osm_raw.json
+          echo "Roads: $(jq '[.elements[]|select(.tags.highway)]|length' map_data/osm_raw.json)"
+          echo "Buildings: $(jq '[.elements[]|select(.tags.building)]|length' map_data/osm_raw.json)"
+          echo "Water: $(jq '[.elements[]|select(.tags.waterway or .tags.natural=="water")]|length' map_data/osm_raw.json)"
+          echo "Landuse: $(jq '[.elements[]|select(.tags.landuse)]|length' map_data/osm_raw.json)"
+      - name: Save to repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add map_data
+          git commit -m "Add OSM data for Sumbal" || echo "nothing to commit"
+          git push
