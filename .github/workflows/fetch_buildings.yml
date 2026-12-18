@@ -1,0 +1,56 @@
+name: Fetch Sumbal buildings
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download building footprints
+        run: |
+          python3 - <<'PY'
+          import csv, gzip, json, math, urllib.request
+          cfg = json.load(open('map_config.json'))
+          lat, lon, r = cfg['center_lat'], cfg['center_lon'], cfg['radius_m']
+          def quadkey(lat, lon, z):
+              x = int((lon + 180) / 360 * 2**z)
+              s = math.radians(lat)
+              y = int((1 - math.log(math.tan(s) + 1 / math.cos(s)) / math.pi) / 2 * 2**z)
+              q = ''
+              for i in range(z, 0, -1):
+                  d = 0
+                  m = 1 << (i - 1)
+                  if x & m: d += 1
+                  if y & m: d += 2
+                  q += str(d)
+              return q
+          qk = int(quadkey(lat, lon, 9))
+          links = "https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv"
+          rows = urllib.request.urlopen(links).read().decode().splitlines()
+          url = None
+          for row in csv.DictReader(rows):
+              if row['Location'] == 'India' and int(row['QuadKey']) == qk:
+                  url = row['Url']
+          print("Tile URL:", url)
+          if not url:
+              raise SystemExit("No tile found")
+          dlat = r / 111320
+          dlon = r / (111320 * math.cos(math.radians(lat)))
+          feats = []
+          resp = urllib.request.urlopen(url)
+          for line in gzip.GzipFile(fileobj=resp):
+              f = json.loads(line)
+              c = f['geometry']['coordinates'][0][0]
+              if abs(c[1] - lat) <= dlat and abs(c[0] - lon) <= dlon:
+                  feats.append(f)
+          json.dump({"type": "FeatureCollection", "features": feats}, open('map_data/buildings_ms.geojson', 'w'))
+          print("Buildings:", len(feats))
+          PY
+      - name: Save to repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add map_data
+          git commit -m "Add building footprints" || echo "nothing to commit"
+          git push
