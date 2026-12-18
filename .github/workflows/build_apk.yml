@@ -13,10 +13,16 @@ jobs:
           java-version: 17
       - name: Install Android packages
         run: |
-          SDKM=$(ls -d $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | head -1)
-          echo "Using $SDKM"
+          CT=$ANDROID_HOME/cmdline-tools
+          ls $CT
+          if [ ! -e $CT/latest ]; then
+            DIR=$(ls -d $CT/*/ | head -1)
+            ln -s $DIR $CT/latest
+          fi
+          SDKM=$CT/latest/bin/sdkmanager
           yes | $SDKM --licenses > /dev/null || true
           $SDKM "platform-tools" "build-tools;34.0.0" "platforms;android-34" "cmake;3.10.2.4988404"
+          ls $ANDROID_HOME
       - name: Install Godot and templates
         run: |
           V=4.3-stable
@@ -46,8 +52,9 @@ jobs:
         run: |
           mkdir -p build
           godot --headless --import || true
-          godot --headless --export-debug "Android" build/sumbal.apk
+          godot --headless --verbose --export-debug "Android" build/sumbal.apk 2>&1 | tail -80
           ls -lh build
+          test -f build/sumbal.apk
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
