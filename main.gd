@@ -5,24 +5,29 @@ const CLON := 74.6373
 var sun_dir := Vector3(0.4, 0.8, 0.45).normalized()
 var walls := [Color(0.78, 0.7, 0.6), Color(0.85, 0.82, 0.75), Color(0.7, 0.62, 0.55), Color(0.8, 0.76, 0.66)]
 var roofs := [Color(0.55, 0.25, 0.2), Color(0.4, 0.45, 0.5), Color(0.5, 0.32, 0.22)]
-var H: Array
+var H: Array = []
 var N := 257
 var EXT := 2000.0
 var HMIN := 0.0
+
 var player: CharacterBody3D
 var cam: Camera3D
-var move_id := -1
-var look_id := -1
-var sprint_id := -1
-var move_start := Vector2.ZERO
-var move_vec := Vector2.ZERO
-var yaw := 0.0
-var pitch := 0.0
-var jump_req := false
-var jump_rect := Rect2()
-var sprint_rect := Rect2()
 var spawn_xz := Vector2.ZERO
 var best_d := 1.0e9
+
+var PlayerControllerScript = preload("res://scripts/player_controller.gd")
+var WeaponsScript = preload("res://scripts/weapons.gd")
+var HealthScript = preload("res://scripts/health_system.gd")
+var BotsScript = preload("res://scripts/ai_bots.gd")
+var HudScript = preload("res://scripts/hud.gd")
+var GameManagerScript = preload("res://scripts/game_manager.gd")
+
+var player_ctrl: Node
+var weapon_sys: Node
+var health_sys: Node
+var bot_mgr: Node
+var hud: CanvasLayer
+var game_mgr: Node
 
 func _ready():
     var hm = _read("res://map_data/heightmap.json")
@@ -33,16 +38,53 @@ func _ready():
     make_env()
     build_terrain()
     var count = build_features()
-    make_player()
-    make_hud(count)
+    var spawn_pos = Vector3(spawn_xz.x, hgt(spawn_xz.x, spawn_xz.y) + 3.0, spawn_xz.y)
+    _setup_systems(count, spawn_pos)
 
-func _read(path):
+func _setup_systems(house_count: int, spawn_pos: Vector3):
+    player_ctrl = PlayerControllerScript.new()
+    player_ctrl.name = "PlayerController"
+    add_child(player_ctrl)
+    player_ctrl.setup(self, spawn_pos)
+    player = player_ctrl.get_player_node()
+    cam = player_ctrl.get_camera_node()
+
+    health_sys = HealthScript.new()
+    health_sys.name = "HealthSystem"
+    add_child(health_sys)
+    health_sys.setup(self, player_ctrl, Callable(self, "hgt"))
+
+    weapon_sys = WeaponsScript.new()
+    weapon_sys.name = "WeaponSystem"
+    add_child(weapon_sys)
+    weapon_sys.setup(self, player_ctrl)
+
+    bot_mgr = BotsScript.new()
+    bot_mgr.name = "BotManager"
+    add_child(bot_mgr)
+    bot_mgr.setup(self, player_ctrl, health_sys, Callable(self, "hgt"))
+
+    hud = HudScript.new()
+    hud.name = "HudController"
+    add_child(hud)
+    hud.setup(house_count)
+
+    game_mgr = GameManagerScript.new()
+    game_mgr.name = "GameManager"
+    add_child(game_mgr)
+    game_mgr.setup(self, player_ctrl, weapon_sys, health_sys, bot_mgr, hud, spawn_pos)
+
+func _input(e: InputEvent):
+    if is_instance_valid(game_mgr):
+        game_mgr.handle_input(e)
+
+func _read(path: String):
     return JSON.parse_string(FileAccess.get_file_as_string(path))
 
-func to_xz(lat, lon) -> Vector2:
+func to_xz(lat: float, lon: float) -> Vector2:
     return Vector2((lon - CLON) * 111320.0 * cos(deg_to_rad(CLAT)), -(lat - CLAT) * 111320.0)
 
-func hgt(x, z) -> float:
+func hgt(x: float, z: float) -> float:
     var step = EXT / (N - 1)
     var fx = clampf((x + EXT / 2) / step, 0.0, N - 1.001)
     var fz = clampf((z + EXT / 2) / step, 0.0, N - 1.001)
@@ -208,105 +250,3 @@ func build_features() -> int:
     add_child(mi)
     add_solid(bst.commit())
     return count
-
-func make_player():
-    player = CharacterBody3D.new()
-    var cs = CollisionShape3D.new()
-    var cap = CapsuleShape3D.new()
-    cap.radius = 0.4
-    cap.height = 1.8
-    cs.shape = cap
-    cs.position.y = 0.9
-    player.add_child(cs)
-    cam = Camera3D.new()
-    cam.position.y = 1.6
-    cam.far = 1500.0
-    player.add_child(cam)
-    player.position = Vector3(spawn_xz.x, hgt(spawn_xz.x, spawn_xz.y) + 3.0, spawn_xz.y)
-    add_child(player)
-
-func add_button(cl: CanvasLayer, r: Rect2, txt: String):
-    var bg = ColorRect.new()
-    bg.color = Color(1, 1, 1, 0.25)
-    bg.position = r.position
-    bg.size = r.size
-    bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    cl.add_child(bg)
-    var lb = Label.new()
-    lb.text = txt
-    lb.position = r.position
-    lb.size = r.size
-    lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-    lb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-    lb.add_theme_font_size_override("font_size", 34)
-    lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    cl.add_child(lb)
-
-func make_hud(count: int):
-    var vs = get_viewport().get_visible_rect().size
-    var cl = CanvasLayer.new()
-    var lb = Label.new()
-    lb.text = "SUMBAL | houses: %d (satellite-detected, approximate)" % count
-    lb.position = Vector2(20, 12)
-    lb.add_theme_font_size_override("font_size", 32)
-    cl.add_child(lb)
-    var at = Label.new()
-    at.text = "Map: OpenStreetMap contributors (ODbL) | Buildings: Microsoft (ODbL) | Terrain: SRTM via AWS"
-    at.position = Vector2(20, vs.y - 40)
-    at.add_theme_font_size_override("font_size", 22)
-    cl.add_child(at)
-    jump_rect = Rect2(vs.x - 250, vs.y - 300, 180, 180)
-    sprint_rect = Rect2(vs.x - 470, vs.y - 220, 160, 160)
-    add_button(cl, jump_rect, "JUMP")
-    add_button(cl, sprint_rect, "RUN")
-    add_child(cl)
-
-func _physics_process(dt):
-    var inp = move_vec + Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
-    inp = inp.limit_length(1.0)
-    player.rotation.y = yaw
-    cam.rotation.x = pitch
-    var speed = 6.0
-    if sprint_id != -1:
-        speed = 10.0
-    var dir = player.global_transform.basis * Vector3(inp.x, 0, inp.y)
-    player.velocity.x = dir.x * speed
-    player.velocity.z = dir.z * speed
-    if player.is_on_floor():
-        player.velocity.y = 0.0
-        if jump_req:
-            player.velocity.y = 7.0
-    else:
-        player.velocity.y -= 20.0 * dt
-    jump_req = false
-    player.move_and_slide()
-
-func _input(e):
-    var half = get_viewport().get_visible_rect().size.x * 0.5
-    if e is InputEventScreenTouch:
-        if e.pressed:
-            if jump_rect.has_point(e.position):
-                jump_req = true
-                return
-            if sprint_rect.has_point(e.position):
-                sprint_id = e.index
-                return
-            if e.position.x < half and move_id == -1:
-                move_id = e.index
-                move_start = e.position
-            elif e.position.x >= half and look_id == -1:
-                look_id = e.index
-        else:
-            if e.index == sprint_id:
-                sprint_id = -1
-            if e.index == move_id:
-                move_id = -1
-                move_vec = Vector2.ZERO
-            if e.index == look_id:
-                look_id = -1
-    elif e is InputEventScreenDrag:
-        if e.index == move_id:
-            move_vec = ((e.position - move_start) / 140.0).limit_length(1.0)
-        elif e.index == look_id:
-            yaw -= e.relative.x * 0.004
-            pitch = clampf(pitch - e.relative.y * 0.004, -1.4, 1.4)
