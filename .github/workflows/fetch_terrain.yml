@@ -1,0 +1,59 @@
+name: Fetch Sumbal terrain
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: pip install numpy pillow
+      - name: Download elevation
+        run: |
+          python3 - <<'PY'
+          import io, json, math, urllib.request
+          import numpy as np
+          from PIL import Image
+          cfg = json.load(open('map_config.json'))
+          lat, lon, r = cfg['center_lat'], cfg['center_lon'], cfg['radius_m']
+          z = 13
+          n = 2**z * 256
+          N = 257
+          east = np.linspace(-r, r, N)
+          north = np.linspace(r, -r, N)
+          lats = lat + north / 111320
+          lons = lon + east / (111320 * math.cos(math.radians(lat)))
+          xs = (lons + 180) / 360 * n
+          s = np.radians(lats)
+          ys = (1 - np.log(np.tan(s) + 1 / np.cos(s)) / math.pi) / 2 * n
+          tx0, tx1 = int(xs.min() // 256), int(xs.max() // 256)
+          ty0, ty1 = int(ys.min() // 256), int(ys.max() // 256)
+          mosaic = np.zeros(((ty1 - ty0 + 1) * 256, (tx1 - tx0 + 1) * 256))
+          for tx in range(tx0, tx1 + 1):
+              for ty in range(ty0, ty1 + 1):
+                  u = f"https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{tx}/{ty}.png"
+                  img = np.array(Image.open(io.BytesIO(urllib.request.urlopen(u).read())).convert('RGB')).astype(float)
+                  h = img[..., 0] * 256 + img[..., 1] + img[..., 2] / 256 - 32768
+                  mosaic[(ty - ty0) * 256:(ty - ty0 + 1) * 256, (tx - tx0) * 256:(tx - tx0 + 1) * 256] = h
+          FX, FY = np.meshgrid(xs - tx0 * 256, ys - ty0 * 256)
+          x0 = np.floor(FX).astype(int)
+          y0 = np.floor(FY).astype(int)
+          dx = FX - x0
+          dy = FY - y0
+          H = (mosaic[y0, x0] * (1 - dx) * (1 - dy) + mosaic[y0, x0 + 1] * dx * (1 - dy)
+               + mosaic[y0 + 1, x0] * (1 - dx) * dy + mosaic[y0 + 1, x0 + 1] * dx * dy)
+          out = {"size": N, "extent_m": 2 * r, "step_m": 2 * r / (N - 1),
+                 "min": float(H.min()), "max": float(H.max()),
+                 "heights": np.round(H, 1).tolist()}
+          json.dump(out, open('map_data/heightmap.json', 'w'))
+          print("Min height m:", round(float(H.min()), 1))
+          print("Max height m:", round(float(H.max()), 1))
+          PY
+      - name: Save to repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add map_data
+          git commit -m "Add heightmap" || echo "nothing to commit"
+          git push
