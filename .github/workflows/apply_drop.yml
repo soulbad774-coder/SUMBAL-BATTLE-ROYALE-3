@@ -1,0 +1,60 @@
+name: Apply drop
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply files
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, zipfile
+          BLOCK = ('.github', 'map_data', 'export_presets.cfg', 'map_config.json', 'bundle.txt', 'update.zip')
+          applied, skipped = [], []
+          def ok(p):
+              p = p.replace('\\', '/').strip().lstrip('/')
+              parts = p.split('/')
+              return bool(p) and '..' not in parts and parts[0] not in BLOCK
+          def save(p, data):
+              p = p.replace('\\', '/').strip().lstrip('/')
+              if not ok(p):
+                  skipped.append(p)
+                  return
+              d = os.path.dirname(p)
+              if d:
+                  os.makedirs(d, exist_ok=True)
+              open(p, 'wb').write(data)
+              applied.append(p)
+          def clean(body):
+              lines = body.strip('\n').split('\n')
+              if lines and lines[0].startswith('```'):
+                  lines = lines[1:]
+              if lines and lines[-1].strip().startswith('```'):
+                  lines = lines[:-1]
+              return ('\n'.join(lines) + '\n').encode('utf-8')
+          if os.path.exists('update.zip'):
+              z = zipfile.ZipFile('update.zip')
+              for n in z.namelist():
+                  if not n.endswith('/'):
+                      save(n, z.read(n))
+              os.remove('update.zip')
+          if os.path.exists('bundle.txt'):
+              text = open('bundle.txt', encoding='utf-8').read()
+              parts = re.split(r'^=== FILE: (.+?) ===\s*$', text, flags=re.M)
+              for i in range(1, len(parts), 2):
+                  save(parts[i], clean(parts[i + 1]))
+              os.remove('bundle.txt')
+          print("APPLIED:", applied)
+          print("SKIPPED (protected):", skipped)
+          if not applied:
+              sys.exit("Nothing applied")
+          PY
+      - name: Save to repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Apply drop" || echo "nothing to commit"
+          git push
